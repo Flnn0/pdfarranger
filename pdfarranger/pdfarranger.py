@@ -455,9 +455,49 @@ class PdfArranger(Gtk.Application):
         self.header_bar = toolbar
 
         self.window.connect("realize", self.__update_native_titlebar_theme)
+        self.window.connect("realize", self.__filter_false_unmaximize)
         if Adw:
             Adw.StyleManager.get_default().connect(
                 "notify::dark", self.__update_native_titlebar_theme)
+    
+    def __filter_false_unmaximize(self, *_args):
+        """Prevent window from unmaximizing on tooltip/redraws (Windows only)."""
+        try:
+            hwnd = _win32_surface_handle(self.window.get_surface())
+            user32 = ctypes.windll.user32
+            args = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_size_t, ctypes.c_ssize_t]
+            WNDPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, *args)
+            user32.CallWindowProcW.argtypes = [ctypes.c_void_p, *args]
+            user32.CallWindowProcW.restype = ctypes.c_ssize_t
+            user32.SetWindowLongPtrW.argtypes = [ctypes.c_void_p, ctypes.c_int, WNDPROC]
+            user32.SetWindowLongPtrW.restype = ctypes.c_void_p
+            flags_offset = ctypes.sizeof(ctypes.c_void_p) * 2 + ctypes.sizeof(ctypes.c_int) * 4
+
+            def wnd_proc(h, msg, wp, lp):
+                # 0x0046 = WM_WINDOWPOSCHANGING, 0x0003 = SWP_NOSIZE | SWP_NOMOVE
+                if msg == 0x0046 and self.window.is_maximized() and user32.IsZoomed(h):
+                    ctypes.c_uint.from_address(lp + flags_offset).value |= 0x0003
+                return user32.CallWindowProcW(old_proc, h, msg, wp, lp)
+
+            self.__win32_wndproc = WNDPROC(wnd_proc)
+            old_proc = user32.SetWindowLongPtrW(hwnd, -4, self.__win32_wndproc)  # -4 = GWL_WNDPROC
+        except (OSError, AttributeError, TypeError):
+            # Only a workaround; fall back silently if the native handle is unavailable.
+            pass
+    
+    def __maximize_native(self, window):
+        """Maximize the window with the Windows API (Windows only).
+
+        Gtk.Window.maximize() makes GTK keep a maximized layout for the window. With the
+        native title bar, GTK then enforces the size of the work area on the client area,
+        which excludes the title bar, at each relayout of the window (shown tooltip, text
+        typed in an entry, ...). The window gets too high and Windows un-maximizes it.
+        Without that layout GTK only follows the state set by Windows.
+        """
+        window.disconnect_by_func(self.__maximize_native)
+        SW_MAXIMIZE = 3
+        ctypes.windll.user32.ShowWindow(
+            ctypes.c_void_p(_win32_surface_handle(window.get_surface())), SW_MAXIMIZE)
 
     def __update_native_titlebar_theme(self, *_args):
         """Use a dark native title bar on Windows when the dark theme is active"""
@@ -876,7 +916,10 @@ class PdfArranger(Gtk.Application):
         self.set_title(APPNAME)
         self.window.set_application(self)
         if self.config.maximized():
-            self.window.maximize()
+            if os.name == 'nt':
+                self.window.connect('map', self.__maximize_native)
+            else:
+                self.window.maximize()
         self.window.set_default_size(*self.config.window_size(display))
         self.window.connect('close-request', self.on_quit)
         self.window.connect('notify::is-active', self.window_focus_in_out_event)
