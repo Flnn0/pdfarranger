@@ -437,6 +437,14 @@ def _cmd_geometry(node_id):
             "animating": _is_animating(widget)}
 
 
+def _cmd_item_row(node_id):
+    """Row of an iconview item, -1 if it is not known yet"""
+    widget, virtual = _resolve(node_id)
+    if _layout_pending(widget):
+        return -1
+    return widget.get_item_row(_gtk().TreePath.new_from_indices([int(virtual[1])]))
+
+
 def _scroll_to(widget):
     """Scroll the Gtk.ScrolledWindow ancestors so that the widget is visible like a user
     would do before clicking it (e.g. a long menu on a small screen).
@@ -561,6 +569,7 @@ _COMMANDS = {
     "info": _cmd_info,
     "parent": _cmd_parent,
     "geometry": _cmd_geometry,
+    "item_row": _cmd_item_row,
     "toplevel_xid": _cmd_toplevel_xid,
     "activate": _cmd_activate,
     "grab_focus": _cmd_grab_focus,

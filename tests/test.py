@@ -1499,3 +1499,137 @@ class TestBatch18(PdfArrangerTest):
 
     def test_09_quit(self):
         self._quit_without_saving()
+
+
+class IconViewMouseTest(PdfArrangerTest):
+    """Base class with helpers to find positions in the iconview"""
+
+    def _icon_center(self, page, app=None):
+        return self._app_icons(app)[page].center()
+
+    def _app_icons(self, app=None):
+        return (app or self._app()).child(cls="GtkIconView").findChildren(roleName="icon")
+
+    def _left_of(self, page, app=None):
+        """Return a point just inside the left border of a page"""
+        icon = self._app_icons(app)[page]
+        (x, y), (_w, h) = icon.position, icon.size
+        return x + 5, y + h / 2
+
+
+class TestBatch19(IconViewMouseTest):
+    """Test resizing the window"""
+
+    def test_01_import_pdf(self):
+        self._start(["tests/test.pdf"] * 4)
+        self._wait_cond(lambda: len(self._icons()) == 8)
+
+    def test_02_resize_window(self):
+        """The number of columns depends on the size of the window"""
+        def columns():
+            iconview = self._app().child(cls="GtkIconView", showingOnly=False)
+            if not iconview.showing:  # hidden while the window is resized
+                return 0
+            return [i.row for i in self._icons()].count(0)
+
+        # The first event only initializes the size. A window manager would already have sent
+        # one when the window was shown but there is none with Xvfb.
+        x, y, width, height = self._app().place_window(*rawinput.workarea()[:2], 600, 600)
+        self._app().place_window(x, y, width + 10, height)
+        self._app().place_window(x, y, width, height)
+        self._wait_cond(lambda: columns() > 0)
+        before = columns()
+        self._app().place_window(x, y, 2 * width, height)
+        self._wait_cond(lambda: columns() > before)
+        self._app().place_window(x, y, width, height)
+        self._wait_cond(lambda: columns() == before)
+
+    def test_03_quit(self):
+        self._quit_without_saving()
+
+
+class TestBatch20(IconViewMouseTest):
+    """Test drag and drop between applications"""
+
+    def _other_app(self):
+        return [a for a in self._apps() if a.pid == self.__class__.other.pid][0]
+
+    def _main_app(self):
+        return [a for a in self._apps() if a.pid == self._process().pid][0]
+
+    def _start_other(self, cmd):
+        """Start an other application and show it beside the main one"""
+        n = len(self._apps())
+        env = driver_manager.driver.environ()
+        self.__class__.other = subprocess.Popen(cmd, env=env)
+        self.addClassCleanup(self.__class__.other.wait)
+        self.addClassCleanup(self.__class__.other.kill)
+        self._wait_cond(lambda: len(self._apps()) == n + 1)
+        self._place_side_by_side()
+
+    def _place_side_by_side(self):
+        """Both windows must be completely visible to drag something from one to the other. By
+        default a window manager may show them on top of each other."""
+        main, other = self._main_app(), self._other_app()
+        left, top, width, height = rawinput.workarea()
+        height = min(height, 600)
+        _x, _y, other_width, _h = other.window_rect()
+        x, _y, w, _h = main.place_window(left, top, min(width // 2, 600), height)
+        other_width = min(left + width - x - w, other_width, 600)
+        other_x, _y, _w, _h = other.place_window(x + w, top, other_width, height)
+        self.assertGreaterEqual(other_x, x + w, "The windows overlap: the window manager did not "
+                                "move them or the screen is too small")
+
+    def test_01_start(self):
+        self._start(["tests/test.pdf"])
+        cmd = [sys.executable, "-u"]
+        if "PDFARRANGER_COVERAGE" in os.environ:
+            cmd += ["-m", "coverage", "run", "--concurrency=thread,multiprocessing", "-a"]
+        self._start_other(cmd + ["-m", "pdfarranger", "tests/test_metadata1.pdf",
+                                 "tests/test_metadata2.pdf"])
+        self._wait_cond(lambda: len(self._app_icons(self._other_app())) == 2)
+
+    def test_02_copy_pages(self):
+        """Ctrl + drag copies the selected pages to the other instance"""
+        other = self._other_app()
+        self._app_icons(other)[0].click()
+        other.keyCombo("<ctrl>a")
+        rawinput.holdKey("Control_L")
+        rawinput.drag(self._icon_center(0, other), self._left_of(0, self._main_app()), steps=30)
+        rawinput.releaseKey("Control_L")
+        self._wait_cond(lambda: len(self._app_icons(self._main_app())) == 4)
+        self.assertEqual(len(self._app_icons(other)), 2)
+        names = [i.name for i in self._app_icons(self._main_app())]
+        self.assertIn("test_metadata1", names[0])
+        self.assertIn("test_metadata2", names[1])
+
+    def test_03_move_page(self):
+        """Drag moves the page to the other instance"""
+        other = self._other_app()
+        self._app_icons(other)[0].click()
+        rawinput.drag(self._icon_center(0, other), self._left_of(0, self._main_app()), steps=30)
+        self._wait_cond(lambda: len(self._app_icons(self._main_app())) == 5)
+        self._wait_cond(lambda: len(self._app_icons(other)) == 1)
+        self.assertIn("test_metadata2", self._app_icons(other)[0].name)
+
+    def test_04_quit_other(self):
+        other = self._other_app()
+        other.child(cls="GtkIconView").keyCombo("<ctrl>q")
+        other.child(cls="GtkMessageDialog").child(name="Don’t Save").click()
+        self.__class__.other.wait(timeout=22)
+
+    def test_05_drop_files(self):
+        """Drop files from an other program"""
+        files = [os.path.abspath(f) for f in ("tests/test.pdf", "tests/test_metadata1.pdf")]
+        self._start_other([sys.executable, "tests/filedragsource.py"] + files)
+        source = self._other_app().child(name="Drag me", cls="GtkLabel").center()
+        rawinput.drag(source, self._left_of(0, self._main_app()), steps=30)
+        self._wait_cond(lambda: len(self._app_icons(self._main_app())) == 8)
+        names = [i.name for i in self._app_icons(self._main_app())]
+        self.assertIn("test_metadata1", names[2])
+        self.__class__.other.kill()
+        self.__class__.other.wait()
+
+    def test_06_quit(self):
+        self._wait_cond(lambda: len(self._apps()) == 1)
+        self._quit_without_saving()

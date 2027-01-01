@@ -168,6 +168,40 @@ class XInput:
         window.set_input_focus(X.RevertToParent, X.CurrentTime, onerror=lambda *_args: True)
         self.d.sync()
 
+    def _cardinals(self, window, name):
+        """Value of a X11 property, None if it is not set"""
+        prop = window.get_full_property(self.d.get_atom(name), 0)
+        return None if prop is None else list(prop.value)
+
+    def _shadow(self, xid):
+        """Size of the (invisible) shadow GTK adds around a window: left, right, top, bottom.
+        There is only one if the window manager has a compositor."""
+        window = self.d.create_resource_object("window", xid)
+        return self._cardinals(window, "_GTK_FRAME_EXTENTS") or [0, 0, 0, 0]
+
+    def window_rect(self, xid):
+        """Position on the screen and size (x, y, width, height) of a window without shadow"""
+        left, right, top, bottom = self._shadow(xid)
+        g = self.d.create_resource_object("window", xid).get_geometry()
+        x, y = self.root_coords(xid, left, top)
+        return x, y, g.width - left - right, g.height - top - bottom
+
+    def place_window(self, xid, x, y, width, height):
+        """Move and resize a window. The rectangle is the one returned by window_rect()."""
+        left, right, top, bottom = self._shadow(xid)
+        self.d.create_resource_object("window", xid).configure(
+            x=x - left, y=y - top, width=width + left + right, height=height + top + bottom)
+        self.d.sync()
+
+    def workarea(self):
+        """The part of the screen (x, y, width, height) which is not covered by panels"""
+        root = self.d.screen().root
+        area = self._cardinals(root, "_NET_WORKAREA")
+        if area:
+            return tuple(area[:4])
+        g = root.get_geometry()
+        return 0, 0, g.width, g.height
+
     def move(self, x, y):
         from Xlib import X
 
@@ -439,6 +473,26 @@ class App(_Searchable):
             time.sleep(ACTION_DELAY)
         self.sync()
 
+    def window_rect(self):
+        """Position and size (x, y, width, height) of the main window"""
+        return self.driver.input.window_rect(self.request("toplevel_xid"))
+
+    def place_window(self, x, y, width, height):
+        """Move and resize the main window. Return its new position and size, it may not be the
+        requested one because the window manager decides (or because of the minimal size)."""
+        xid = self.request("toplevel_xid")
+        self.driver.input.place_window(xid, x, y, width, height)
+        rects = []
+        start = time.time()
+        # Wait until the window does not move anymore
+        while len(rects) < 5 or len(set(rects[-5:])) > 1:
+            if time.time() - start > SEARCH_TIMEOUT:
+                break
+            time.sleep(ACTION_DELAY)
+            self.sync()
+            rects.append(self.driver.input.window_rect(xid))
+        return rects[-1]
+
     def keyCombo(self, combo):
         """Send a key combination to the main window of the application"""
         self.activate_window()
@@ -489,6 +543,11 @@ class Node(_Searchable):
     focused = property(lambda self: self._live("focused"))
     checked = property(lambda self: self._live("checked"))
     selected = property(lambda self: self._live("selected"))
+
+    @property
+    def row(self):
+        """Row of an iconview item. Unlike position it does not scroll to the item."""
+        return self.app.request("item_row", node_id=self.id)
 
     @property
     def text(self):

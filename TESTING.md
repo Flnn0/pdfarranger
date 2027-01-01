@@ -1,11 +1,13 @@
 # Testing
 
-The code is tested using [unittest](https://docs.python.org/3/library/unittest.html). Currently there are 3 files:
+The code is tested using [unittest](https://docs.python.org/3/library/unittest.html). Currently there are 4 files:
 1. `test.py` which test the GUI with `gtkdriver.py`, a small GTK 4 test driver with a
    [dogtail](https://gitlab.com/dogtail/dogtail) like API. It requires a X11 server (Xvfb is
    started if `DISPLAY` is not set) and [python-xlib](https://github.com/python-xlib/python-xlib)
 2. `test_core.py` which test Page and LayerPage class
 3. `test_exporter.py` which test that exported pdf is as expected
+4. `test_ui.py` which test the user interface code in the process of the tests: error handling
+   and platform specific code (the Win32 API is mocked). It requires a display.
 
 When a PR is made a test is automatically run. If the test fail it (should be) because the PR introduce a new bug, or because the behavior of the app is changed and the tests are not updated to reflect the change.
 
@@ -26,6 +28,8 @@ python3 -X tracemalloc -u -m unittest -v -f tests.test.TestBatch05
 python3 -X tracemalloc -u -m unittest -v -f tests.test_core
 # Run test_exporter
 python3 -X tracemalloc -u -m unittest -v -f tests.test_exporter
+# Run test_ui
+xvfb-run -a python3 -X tracemalloc -u -m unittest -v -f tests.test_ui
 ```
 
 ## Run tests in Docker (GUI not visible)

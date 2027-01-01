@@ -27,6 +27,7 @@ import locale
 from typing import Any, Dict, List
 
 from . import metadata
+from gi.repository import GLib
 from gi.repository import Gtk
 gi.require_version("Poppler", "0.18")
 from gi.repository import Poppler
@@ -35,12 +36,20 @@ _ = gettext.gettext
 
 from .core import Page, Sides, dialog_run, margins
 
-# pikepdf.Page.add_overlay()/add_underlay() can't place a page exactly
-# if for example LC_NUMERIC=fi_FI
-try:
-    locale.setlocale(locale.LC_NUMERIC, 'C')
-except locale.Error:
-    pass  # Gtk already prints a warning
+def set_numeric_locale():
+    """
+    Make qpdf read and write numbers with a decimal point
+
+    pikepdf.Page.add_overlay()/add_underlay() can't place a page exactly if for example
+    LC_NUMERIC=fi_FI. Also the decimals of the position of copied annotations are lost.
+    """
+    try:
+        locale.setlocale(locale.LC_NUMERIC, 'C')
+    except locale.Error:
+        pass  # Gtk already prints a warning
+
+
+set_numeric_locale()
 
 if os.name == 'nt':
     # Work around https://github.com/pdfarranger/pdfarranger/issues/1110
@@ -521,6 +530,8 @@ def export_doc_job(pdf_input: List[pikepdf.Pdf], files: List[List[str]], pages: 
 
 
 def export(files, pages, mdata, files_out, config, quit_flag, test_mode=False, **kwargs):
+    # The locale may have been changed since this module was imported
+    set_numeric_locale()
     pdf_input = [
         pikepdf.open(copyname, password=password) for copyname, password in files
     ]
@@ -566,6 +577,7 @@ class PrintSettingsWidget(Gtk.Grid):
 
 def get_in_memory_poppler_doc(pages, pdfqueue):
     """Export the pages with pikepdf then create a in memory poppler doc"""
+    set_numeric_locale()
     nfiles = set()
     for p in pages:
         nfiles.add(p.nfile)
@@ -703,13 +715,15 @@ class PrintOperation(Gtk.PrintOperation):
     def run(self):
         if os.name == 'nt' and not self.run_page_handling_dialog():
             return
-        result = super().run(Gtk.PrintOperationAction.PRINT_DIALOG, self.app.window)
-        if result == Gtk.PrintOperationResult.ERROR:
+        try:
+            super().run(Gtk.PrintOperationAction.PRINT_DIALOG, self.app.window)
+        except GLib.Error as e:
+            # PyGObject raises the error instead of returning Gtk.PrintOperationResult.ERROR
             dialog = Gtk.MessageDialog(
                 transient_for=self.app.window,
                 message_type=Gtk.MessageType.ERROR,
                 buttons=Gtk.ButtonsType.CLOSE,
-                text=self.get_error(),
+                text=e.message,
             )
             dialog_run(dialog)
             dialog.destroy()
